@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Badminton Turnier Pro</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f1f5f3;color:#19352e;
+font:16px system-ui,sans-serif}
+header{background:#123d32;color:white;padding:22px}
+h1,h2,h3{margin:8px 0}
+main{max-width:1200px;margin:auto;padding:16px}
+.panel,.card{background:white;border-radius:14px;padding:16px;margin-bottom:12px}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(230px,1fr));gap:12px}
+button,input,textarea,select{font:inherit}
+button{border:0;background:#177b59;color:white;padding:12px;
+border-radius:8px;margin:4px;cursor:pointer}
+.secondary{background:#dce9e3;color:#123d32}
+.danger{background:#ad3535;color:white}
+input,textarea,select{padding:10px;border:1px solid #bdcec5;
+border-radius:8px;margin:5px 0;max-width:100%}
+textarea{width:100%;height:220px}
+.score{width:70px;font-size:23px;text-align:center}
+.timer{font-size:64px;font-weight:bold;text-align:center}
+.center{text-align:center}
+.done{border-left:6px solid #177b59}
+.row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+nav{display:flex;flex-wrap:wrap;margin-bottom:12px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:9px;border-bottom:1px solid #ddd}
+.scroll{overflow:auto}
+small{color:#60766c}
+</style>
+</head>
+<body>
+<header><h1>🏸 Badminton Turnier Pro</h1></header>
+<main>
+<nav>
+<button onclick="showSetup()">Einstellungen</button>
+<button onclick="showRound()">Spielfelder</button>
+<button onclick="showRanking()">Rangliste</button>
+<button class="danger" onclick="resetTournament()">Turnier zurücksetzen</button>
+</nav>
+
+<div class="panel center">
+<h2>Spielzeit</h2>
+<div class="timer" id="clock">05:00</div>
+<button onclick="startTimer()">▶ Start</button>
+<button onclick="pauseTimer()">❚❚ Pause</button>
+<button class="secondary" onclick="resetTimer()">↻ Reset</button>
+</div>
+
+<div id="content"></div>
+</main>
+
+<script>
+const $=id=>document.getElementById(id);
+const esc=s=>String(s).replace(/[&<>"']/g,c=>(
+{"&":"&amp;","<":"&lt;",">":"&gt;",
+'"':"&quot;","'":"&#39;"}[c]));
+
+let state={
+ names:Array.from({length:21},(_,i)=>"Spieler "+(i+1)),
+ fields:10,mode:"fixed",games:4,minutes:5,
+ rounds:[],results:{},round:0
+};
+
+try{
+ const saved=localStorage.getItem("badminton-pro");
+ if(saved)state=JSON.parse(saved);
+}catch(e){}
+
+function save(){
+ try{localStorage.setItem("badminton-pro",JSON.stringify(state))}
+ catch(e){}
+}
+
+function makeSchedule(n,k,fields){
+ let matches=[];
+ for(let d=1;d<=Math.floor(k/2);d++){
+  for(let i=0;i<n;i++)
+   matches.push({a:i,b:(i+d)%n});
+ }
+ if(k%2===1){
+  for(let i=0;i<n/2;i++)
+   matches.push({a:i,b:i+n/2});
+ }
+ matches.forEach((m,i)=>m.id=i);
+ let rounds=[],last=Array(n).fill(-1);
+ let played=Array(n).fill(0);
+
+ while(matches.length){
+  matches.sort((x,y)=>
+   (played[x.a]+played[x.b])-(played[y.a]+played[y.b]) ||
+   Math.max(last[x.a],last[x.b])-Math.max(last[y.a],last[y.b])
+  );
+  let used=new Set(),round=[];
+  for(let i=0;i<matches.length&&round.length<fields;){
+   let m=matches[i];
+   if(used.has(m.a)||used.has(m.b)){i++;continue}
+   matches.splice(i,1);
+   round.push(m);
+   used.add(m.a);used.add(m.b);
+   played[m.a]++;played[m.b]++;
+   last[m.a]=last[m.b]=rounds.length;
+  }
+  rounds.push(round);
+ }
+ return rounds;
+}
+
+function showSetup(){
+ $("content").innerHTML=`
+ <div class="panel">
+ <h2>Turniereinstellungen</h2>
+ <label>Teilnehmerliste – ein Name pro Zeile</label>
+ <textarea id="names">${esc(state.names.join("\n"))}</textarea>
+ <label>Anzahl der Spielfelder</label><br>
+ <input id="fields" type="number" min="1" value="${state.fields}"><br>
+ <label>Turniermodus</label><br>
+ <select id="mode">
+ <option value="all" ${state.mode==="all"?"selected":""}>Jeder gegen jeden</option>
+ <option value="fixed" ${state.mode==="fixed"?"selected":""}>Feste Spielanzahl</option>
+ </select><br>
+ <label>Spiele pro Teilnehmer</label><br>
+ <input id="games" type="number" min="1" value="${state.games}"><br>
+ <label>Spielzeit in Minuten</label><br>
+ <input id="minutes" type="number" min="1" max="120" value="${state.minutes}"><br>
+ <div id="warning"></div>
+ <button onclick="createTournament()">Spielplan erstellen</button>
+ </div>`;
+}
+
+function createTournament(){
+ let names=$("names").value.split("\n").map(x=>x.trim()).filter(Boolean);
+ let n=names.length;
+ let f=Number($("fields").value);
+ let mode=$("mode").value;
+ let k=mode==="all"?n-1:Number($("games").value);
+ let minutes=Number($("minutes").value);
+
+ if(n<2||new Set(names).size!==n||
+ !Number.isInteger(f)||f<1||
+ !Number.isInteger(k)||k<1||k>=n||
+ !Number.isFinite(minutes)||minutes<1||minutes>120){
+ alert("Bitte eindeutige Namen und gültige Einstellungen eingeben.");
+ return;
+ }
+
+ if(n*k%2!==0){
+ let options=[k-1,k+1].filter(x=>x>=1&&x<n);
+ $("warning").innerHTML=`
+ <div class="panel" style="background:#fff1cf">
+ <strong>Gleiche Spielanzahl nicht möglich.</strong>
+ <p>${n} Teilnehmer × ${k} Spiele ergeben eine ungerade Anzahl an Spielteilnahmen.</p>
+ Bitte wähle:
+ ${options.map(v=>`<button onclick="$('games').value=${v};createTournament()">${v} Spiele pro Schüler</button>`).join("")}
+ </div>`;
+ return;
+ }
+
+ if(Object.keys(state.results).length&&
+ !confirm("Bisherige Ergebnisse löschen und neues Turnier erstellen?"))return;
+
+ state={names,fields:f,mode,games:k,minutes,
+ rounds:makeSchedule(n,k,f),results:{},round:0};
+ resetTimer();save();showRound();
+}
+
+function showRound(){
+ if(!state.rounds.length){showSetup();return}
+ let rr=state.rounds[state.round];
+ let busy=new Set(rr.flatMap(m=>[m.a,m.b]));
+ let done=Object.keys(state.results).length;
+ let total=state.rounds.flat().length;
+
+ $("content").innerHTML=`
+ <div class="panel center">
+ <h2>Runde ${state.round+1} von ${state.rounds.length}</h2>
+ <p>${done} / ${total} Spiele absolviert</p>
+ <button class="secondary" onclick="move(-1)">Zurück</button>
+ <button onclick="move(1)">Nächste Runde</button>
+ </div>
+ <div class="grid">
+ ${rr.map((m,i)=>{
+ let r=state.results[m.id]||["",""];
+ return `<div class="card ${state.results[m.id]?"done":""}">
+ <h3>Feld ${i+1}</h3>
+ <div class="row"><strong>${esc(state.names[m.a])}</strong>
+ <input class="score" id="a${i}" type="number" min="0" value="${r[0]}"></div>
+ <div class="row"><strong>${esc(state.names[m.b])}</strong>
+ <input class="score" id="b${i}" type="number" min="0" value="${r[1]}"></div>
+ <button onclick="record(${i},this)">Ergebnis speichern</button>
+ </div>`}).join("")}
+ </div>
+ <div class="panel">
+ <h3>Pause</h3>
+ ${state.names.filter((_,i)=>!busy.has(i)).map(esc).join(" · ")||"Niemand"}
+ </div>`;
+}
+
+function move(d){
+ state.round=Math.max(0,Math.min(state.rounds.length-1,state.round+d));
+ resetTimer();save();showRound();
+}
+
+function record(i,button){
+ let a=$("a"+i),b=$("b"+i);
+ if(a.value===""||b.value===""||
+ !a.checkValidity()||!b.checkValidity()){
+ alert("Bitte beide Ergebnisse eingeben.");return;
+ }
+ let m=state.rounds[state.round][i];
+ state.results[m.id]=[Number(a.value),Number(b.value)];
+ save();
+ button.closest(".card").classList.add("done");
+ button.textContent="✓ Gespeichert";
+}
+
+function showRanking(){
+ let rows=state.names.map(name=>({name,p:0,w:0,l:0,d:0,diff:0}));
+ for(let m of state.rounds.flat()){
+ let r=state.results[m.id];
+ if(!r)continue;
+ let a=rows[m.a],b=rows[m.b];
+ a.p++;b.p++;
+ a.diff+=r[0]-r[1];b.diff+=r[1]-r[0];
+ if(r[0]>r[1]){a.w++;b.l++}
+ else if(r[1]>r[0]){b.w++;a.l++}
+ else{a.d++;b.d++}
+ }
+ rows.sort((a,b)=>(2*b.w+b.d)-(2*a.w+a.d)||b.diff-a.diff);
+ $("content").innerHTML=`
+ <div class="panel scroll">
+ <h2>Rangliste</h2>
+ <table><tr><th>Platz</th><th>Name</th><th>Sp.</th>
+ <th>S</th><th>U</th><th>N</th><th>Diff.</th><th>TP</th></tr>
+ ${rows.map((r,i)=>`<tr><td>${i+1}</td><td>${esc(r.name)}</td>
+ <td>${r.p}</td><td>${r.w}</td><td>${r.d}</td>
+ <td>${r.l}</td><td>${r.diff}</td><td>${2*r.w+r.d}</td></tr>`).join("")}
+ </table></div>`;
+}
+
+function resetTournament(){
+ if(confirm("Alle Ergebnisse löschen und bei Runde 1 neu starten?")){
+ state.results={};state.round=0;
+ resetTimer();save();showRound();
+ }
+}
+
+let remaining=state.minutes*60;
+let interval=null,endTime=0,audio=null;
+
+function displayTime(){
+ let s=Math.max(0,Math.ceil(remaining));
+ $("clock").textContent=String(Math.floor(s/60)).padStart(2,"0")+
+ ":"+String(s%60).padStart(2,"0");
+}
+
+function startTimer(){
+ if(interval)return;
+ try{
+ audio=audio||new (window.AudioContext||window.webkitAudioContext)();
+ audio.resume();
+ }catch(e){}
+ if(remaining<=0)remaining=state.minutes*60;
+ endTime=Date.now()+remaining*1000;
+ interval=setInterval(()=>{
+ remaining=Math.max(0,(endTime-Date.now())/1000);
+ displayTime();
+ if(remaining===0){pauseTimer();signal()}
+ },100);
+}
+
+function pauseTimer(){
+ clearInterval(interval);interval=null;
+}
+
+function resetTimer(){
+ pauseTimer();remaining=state.minutes*60;displayTime();
+}
+
+function signal(){
+ $("clock").style.color="#ad3535";
+ setTimeout(()=>$("clock").style.color="",3000);
+ if(!audio)return;
+ for(let i=0;i<3;i++){
+ let osc=audio.createOscillator(),gain=audio.createGain();
+ osc.frequency.value=880;
+ osc.connect(gain);gain.connect(audio.destination);
+ gain.gain.value=0.25;
+ let t=audio.currentTime+i*0.5;
+ osc.start(t);osc.stop(t+0.3);
+ }
+}
+
+displayTime();
+if(state.rounds.length)showRound();else showSetup();
+</script>
+</body>
+</html>
